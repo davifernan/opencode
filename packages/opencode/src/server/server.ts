@@ -600,11 +600,18 @@ export namespace Server {
   }) {
     url = new URL(`http://${opts.hostname}:${opts.port}`)
     const app = createApp(opts)
+    const startedAt = Date.now()
     const args = {
       hostname: opts.hostname,
       idleTimeout: 0,
       fetch: app.fetch,
       websocket: websocket,
+      error(error: unknown) {
+        log.error("bun serve error", {
+          error: error instanceof Error ? error : String(error),
+        })
+        return new Response("Internal Server Error", { status: 500 })
+      },
     } as const
     const tryServe = (port: number) => {
       try {
@@ -615,6 +622,13 @@ export namespace Server {
     }
     const server = opts.port === 0 ? (tryServe(4096) ?? tryServe(0)) : tryServe(opts.port)
     if (!server) throw new Error(`Failed to start server on port ${opts.port}`)
+
+    log.info("server listening", {
+      hostname: server.hostname,
+      port: server.port,
+      requested_port: opts.port,
+      mdns: opts.mdns ?? false,
+    })
 
     const shouldPublishMDNS =
       opts.mdns &&
@@ -630,8 +644,27 @@ export namespace Server {
 
     const originalStop = server.stop.bind(server)
     server.stop = async (closeActiveConnections?: boolean) => {
-      if (shouldPublishMDNS) MDNS.unpublish()
-      return originalStop(closeActiveConnections)
+      log.warn("server stop requested", {
+        closeActiveConnections: closeActiveConnections ?? false,
+        uptime_ms: Date.now() - startedAt,
+        stack: new Error().stack,
+      })
+      try {
+        if (shouldPublishMDNS) MDNS.unpublish()
+        const result = await originalStop(closeActiveConnections)
+        log.warn("server stop completed", {
+          closeActiveConnections: closeActiveConnections ?? false,
+          uptime_ms: Date.now() - startedAt,
+        })
+        return result
+      } catch (error) {
+        log.error("server stop failed", {
+          closeActiveConnections: closeActiveConnections ?? false,
+          uptime_ms: Date.now() - startedAt,
+          error: error instanceof Error ? error : String(error),
+        })
+        throw error
+      }
     }
 
     return server

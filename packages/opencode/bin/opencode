@@ -13,8 +13,22 @@ function run(target) {
     console.error(result.error.message)
     process.exit(1)
   }
-  const code = typeof result.status === "number" ? result.status : 0
-  process.exit(code)
+  if (result.signal) {
+    console.error(`opencode wrapper: child terminated by signal ${result.signal}`)
+    try {
+      process.kill(process.pid, result.signal)
+      return
+    } catch {
+      process.exit(1)
+    }
+  }
+
+  if (typeof result.status !== "number") {
+    console.error("opencode wrapper: child terminated without an exit status")
+    process.exit(1)
+  }
+
+  process.exit(result.status)
 }
 
 const envPath = process.env.OPENCODE_BIN_PATH

@@ -34,6 +34,95 @@ import path from "path"
 import { Global } from "./global"
 import { JsonMigration } from "./storage/json-migration"
 import { Database } from "./storage/db"
+import { writeSync } from "fs"
+
+function summarizeProcessResources() {
+  const getActiveHandles = (process as any)._getActiveHandles
+  const getActiveRequests = (process as any)._getActiveRequests
+  const activeHandles = typeof getActiveHandles === "function" ? getActiveHandles.call(process) : []
+  const activeRequests = typeof getActiveRequests === "function" ? getActiveRequests.call(process) : []
+
+  return {
+    activeHandles: activeHandles.slice(0, 12).map((item: any) => item?.constructor?.name ?? typeof item),
+    activeRequests: activeRequests.slice(0, 12).map((item: any) => item?.constructor?.name ?? typeof item),
+    stdinReadable: process.stdin?.readable ?? null,
+    stdinDestroyed: (process.stdin as any)?.destroyed ?? null,
+    stdinIsTTY: process.stdin?.isTTY ?? null,
+  }
+}
+
+function summarizeError(error: unknown) {
+  if (error instanceof Error) {
+    return {
+      name: error.name,
+      message: error.message,
+      stack: error.stack,
+    }
+  }
+
+  return {
+    message: String(error),
+  }
+}
+
+function writeLifecycle(event: string, extra: Record<string, any> = {}) {
+  const line = JSON.stringify({
+    ts: new Date().toISOString(),
+    pid: process.pid,
+    event,
+    argv: process.argv.slice(2),
+    exitCode: process.exitCode ?? null,
+    ...extra,
+  })
+
+  try {
+    writeSync(2, `[opencode-lifecycle] ${line}\n`)
+  } catch {}
+}
+
+process.once("SIGINT", () => {
+  writeLifecycle("signal", {
+    signal: "SIGINT",
+    ...summarizeProcessResources(),
+  })
+})
+
+process.once("SIGTERM", () => {
+  writeLifecycle("signal", {
+    signal: "SIGTERM",
+    ...summarizeProcessResources(),
+  })
+})
+
+process.once("SIGHUP", () => {
+  writeLifecycle("signal", {
+    signal: "SIGHUP",
+    ...summarizeProcessResources(),
+  })
+})
+
+process.once("disconnect", () => {
+  writeLifecycle("disconnect", summarizeProcessResources())
+})
+
+process.stdin?.once("end", () => {
+  writeLifecycle("stdin_end", summarizeProcessResources())
+})
+
+process.stdin?.once("close", () => {
+  writeLifecycle("stdin_close", summarizeProcessResources())
+})
+
+process.stdin?.once("error", (error) => {
+  writeLifecycle("stdin_error", {
+    error: summarizeError(error),
+    ...summarizeProcessResources(),
+  })
+})
+
+process.on("exit", (code) => {
+  writeLifecycle("exit", { code })
+})
 
 process.on("unhandledRejection", (e) => {
   Log.Default.error("rejection", {
@@ -205,6 +294,7 @@ try {
   }
   process.exitCode = 1
 } finally {
+  writeLifecycle("cli_parse_settled", summarizeProcessResources())
   // Some subprocesses don't react properly to SIGTERM and similar signals.
   // Most notably, some docker-container-based MCP servers don't handle such signals unless
   // run using `docker run --init`.
